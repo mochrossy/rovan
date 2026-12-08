@@ -1,0 +1,80 @@
+# Simpan sebagai: .github/workflows/deploy.yml di repo GitHub Anda
+# Pakai SALAH SATU: versi SSH ini, atau deploy-ftps.yml
+name: Deploy ke hosting (SSH)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          # Samakan dengan versi PHP di hosting dan di DDEV
+          php-version: "8.3"
+          extensions: mbstring, intl, pdo_mysql, bcmath, zip, xml, curl, gd
+          tools: composer:v2
+
+      - name: Install dependensi PHP (tanpa dev)
+        run: composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build aset (Vite)
+        run: |
+          npm ci
+          npm run build
+
+      - name: Siapkan SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Upload file ke server (rsync)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          rsync -az --delete \
+            -e "ssh -i $HOME/.ssh/deploy_key -p $SSH_PORT" \
+            --exclude='/.git/' --exclude='/.github/' --exclude='/.ddev/' \
+            --exclude='/node_modules/' --exclude='/tests/' \
+            --exclude='/.env' --exclude='/storage/' \
+            --exclude='/public/storage' --exclude='/public/uploads/' \
+            --exclude='/public/.htaccess' --exclude='/public/.well-known/' \
+            --exclude='/public/cgi-bin/' --exclude='error_log' \
+            ./ "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/"
+
+      - name: Migrasi database dan cache di server
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          PHP_BIN: ${{ vars.PHP_BIN || 'php' }}
+        run: |
+          ssh -i $HOME/.ssh/deploy_key -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "cd '$DEPLOY_PATH' && $PHP_BIN artisan migrate --force && ($PHP_BIN artisan storage:link --force || true) && $PHP_BIN artisan optimize:clear && $PHP_BIN artisan optimize"
