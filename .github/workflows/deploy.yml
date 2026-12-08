@@ -1,6 +1,6 @@
 # Simpan sebagai: .github/workflows/deploy.yml di repo GitHub Anda
-# Pakai SALAH SATU: versi SSH ini, atau deploy-ftps.yml
-name: Deploy ke hosting (SSH)
+# Versi untuk hosting yang punya SSH tetapi TIDAK punya rsync (upload lewat tar).
+name: Deploy ke hosting (SSH + tar)
 
 on:
   push:
@@ -51,27 +51,33 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
 
-      - name: Upload file ke server (rsync)
-        env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_PORT: ${{ secrets.SSH_PORT || '2223' }}
-          SSH_USER: ${{ secrets.SSH_USER }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+      - name: Susun paket deploy
         run: |
-          rsync -az --delete \
-            -e "ssh -i $HOME/.ssh/deploy_key -p $SSH_PORT" \
+          mkdir -p "$RUNNER_TEMP/pkg"
+          rsync -a \
             --exclude='/.git/' --exclude='/.github/' --exclude='/.ddev/' \
             --exclude='/node_modules/' --exclude='/tests/' \
             --exclude='/.env' --exclude='/storage/' \
             --exclude='/public/storage' --exclude='/public/uploads/' \
             --exclude='/public/.htaccess' --exclude='/public/.well-known/' \
             --exclude='/public/cgi-bin/' --exclude='error_log' \
-            ./ "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/"
+            ./ "$RUNNER_TEMP/pkg/"
+
+      - name: Upload ke server (tar lewat SSH)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '2223' }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          tar czf - -C "$RUNNER_TEMP/pkg" . | \
+            ssh -i $HOME/.ssh/deploy_key -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "mkdir -p '$DEPLOY_PATH' && cd '$DEPLOY_PATH' && rm -rf vendor public/build bootstrap/cache/*.php && tar xzf - -C '$DEPLOY_PATH'"
 
       - name: Migrasi database dan cache di server
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_PORT: ${{ secrets.SSH_PORT | '2223' }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '2223' }}
           SSH_USER: ${{ secrets.SSH_USER }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           PHP_BIN: ${{ vars.PHP_BIN || 'php' }}
